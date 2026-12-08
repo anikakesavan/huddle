@@ -134,7 +134,7 @@ function enter(code){
     setStatus('Waiting for your friend to join…', true);
   });
   room.onPeerStream((stream, id) => {
-    if (id !== peerId) return;
+    if (id !== peerId || !inCall) return;
     $('remoteVideo').srcObject = stream; $('placeholder').style.display = 'none';
   });
 }
@@ -177,6 +177,7 @@ function setCallUI(on){
 function endCall(notify = true){
   if (notify && peerId) sendSig({t: 'hangup'}, peerId);
   if (localStream){ try { room.removeStream(localStream, peerId); } catch(e){} localStream.getTracks().forEach(t => t.stop()); }
+  if (shareStream){ try { room.removeStream(shareStream, peerId); } catch(e){} shareStream = null; }
   localStream = null; screenTrack?.stop(); screenTrack = null;
   $('remoteVideo').srcObject = null; $('localVideo').srcObject = null;
   $('placeholder').style.display = ''; $('placeholder').textContent = 'Connected. Start a call or just chat →';
@@ -214,18 +215,30 @@ $('camBtn').onclick = () => {
   const t = localStream?.getVideoTracks()[0]; if (!t) return alert('This is a voice call.'); t.enabled = !t.enabled;
   $('camBtn').textContent = t.enabled ? '📷 Camera off' : '📷 Camera on'; $('camBtn').classList.toggle('off', !t.enabled);
 };
+let shareStream = null;
 $('screenBtn').onclick = async () => {
-  const cam = localStream?.getVideoTracks()[0];
-  if (!cam) return alert('Screen share works during a video call.');
-  if (screenTrack){ screenTrack.stop(); screenTrack.onended(); return; }
+  if (!localStream || !peerId) return;
+  if (screenTrack){ stopShare(); return; }
+  if (!navigator.mediaDevices.getDisplayMedia) return alert('Screen sharing is not supported on this browser.');
   try {
     const s = await navigator.mediaDevices.getDisplayMedia({video: true});
     screenTrack = s.getVideoTracks()[0];
-    room.replaceTrack(cam, screenTrack, localStream, peerId);
+    shareStream = new MediaStream([screenTrack, ...localStream.getAudioTracks()]);
+    room.removeStream(localStream, peerId); room.addStream(shareStream, peerId);
+    $('localVideo').srcObject = shareStream; $('localVideo').style.display = 'block'; $('localVideo').style.transform = 'none';
     $('screenBtn').textContent = '🛑 Stop sharing';
-    screenTrack.onended = () => { room.replaceTrack(screenTrack, cam, localStream, peerId); screenTrack = null; $('screenBtn').textContent = '🖥️ Share screen'; };
-  } catch(e){}
+    screenTrack.onended = stopShare;
+  } catch(e){ if (e.name !== 'NotAllowedError') alert('Could not share screen: ' + e.message); }
 };
+function stopShare(){
+  if (!screenTrack) return;
+  screenTrack.onended = null; screenTrack.stop(); screenTrack = null;
+  try { room.removeStream(shareStream, peerId); } catch(e){}
+  shareStream = null;
+  if (localStream){ room.addStream(localStream, peerId); $('localVideo').srcObject = localStream; $('localVideo').style.display = localStream.getVideoTracks().length ? 'block' : 'none'; }
+  $('localVideo').style.transform = '';
+  $('screenBtn').textContent = '🖥️ Share screen';
+}
 
 window.huddle = { get peerId(){ return peerId; }, get inCall(){ return inCall; } };
 enter(new URLSearchParams(location.search).get('room') || newCode());
