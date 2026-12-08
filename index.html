@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Huddle — Chat & Video Calls</title>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+:root{--bg:#0f1115;--panel:#181b22;--line:#262a33;--text:#e8eaf0;--muted:#8a90a0;--accent:#4f7cff;--red:#ef4444;--green:#22c55e}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);height:100vh;display:flex;flex-direction:column}
+header{display:flex;align-items:center;justify-content:space-between;padding:12px 20px;border-bottom:1px solid var(--line)}
+h1{font-size:20px;font-weight:700}h1 span{color:var(--accent)}
+.status{font-size:13px;color:var(--muted)}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--muted);margin-right:6px}
+.dot.on{background:var(--green)}
+button{border:0;border-radius:10px;padding:10px 16px;font-size:14px;font-weight:600;cursor:pointer;background:var(--line);color:var(--text)}
+button:hover{filter:brightness(1.2)}button.primary{background:var(--accent)}button.danger{background:var(--red)}
+button.off{background:#3a2020;color:#f99}
+input{background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px 12px;font-size:14px;width:100%}
+#lobby{flex:1;display:flex;align-items:center;justify-content:center;padding:20px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:28px;width:100%;max-width:420px;display:flex;flex-direction:column;gap:14px}
+.card h2{font-size:22px}.card p{color:var(--muted);font-size:14px}
+.idbox{display:flex;gap:8px}.idbox code{flex:1;background:var(--bg);border:1px dashed var(--line);border-radius:10px;padding:10px;font-size:15px;letter-spacing:1px}
+.or{text-align:center;color:var(--muted);font-size:12px}
+#room{flex:1;display:none;min-height:0}
+.stage{flex:1;display:flex;flex-direction:column;padding:16px;gap:12px;min-width:0}
+.videos{flex:1;position:relative;background:#000;border-radius:14px;overflow:hidden;min-height:0}
+#remoteVideo{width:100%;height:100%;object-fit:cover}
+#localVideo{position:absolute;right:14px;bottom:14px;width:24%;max-width:220px;border-radius:10px;border:2px solid var(--line);transform:scaleX(-1);background:#222}
+.placeholder{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:15px;text-align:center;padding:20px}
+.controls{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+aside{width:340px;border-left:1px solid var(--line);display:flex;flex-direction:column;background:var(--panel)}
+aside h3{padding:14px 16px;font-size:15px;border-bottom:1px solid var(--line)}
+#messages{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:8px}
+.msg{max-width:80%;padding:8px 12px;border-radius:14px;font-size:14px;line-height:1.4;word-wrap:break-word}
+.msg.me{align-self:flex-end;background:var(--accent);border-bottom-right-radius:4px}
+.msg.them{align-self:flex-start;background:var(--line);border-bottom-left-radius:4px}
+.msg.sys{align-self:center;color:var(--muted);font-size:12px;background:none}
+.msg small{display:block;opacity:.6;font-size:10px;margin-top:2px}
+.composer{display:flex;gap:8px;padding:12px;border-top:1px solid var(--line)}
+#incoming{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center}
+@media(max-width:800px){#room{flex-direction:column}aside{width:100%;height:42vh;border-left:0;border-top:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<header>
+  <h1>📞 <span>Huddle</span></h1>
+  <div class="status"><span class="dot" id="dot"></span><span id="statusText">Connecting…</span></div>
+</header>
+
+<section id="lobby">
+  <div class="card">
+    <h2>Start a conversation</h2>
+    <p>Share your code with a friend, or enter theirs to connect. Then chat, voice call, or video call.</p>
+    <label class="status">Your code</label>
+    <div class="idbox"><code id="myId">…</code><button id="copyBtn">Copy link</button></div>
+    <div class="or">— OR —</div>
+    <input id="peerInput" placeholder="Enter friend's code" autocomplete="off">
+    <button class="primary" id="connectBtn">Connect</button>
+  </div>
+</section>
+
+<section id="room">
+  <div class="stage">
+    <div class="videos">
+      <video id="remoteVideo" autoplay playsinline></video>
+      <div class="placeholder" id="placeholder">Connected. Start a call or just chat →</div>
+      <video id="localVideo" autoplay playsinline muted></video>
+    </div>
+    <div class="controls">
+      <button class="primary" id="videoCallBtn">🎥 Video call</button>
+      <button id="audioCallBtn">🎙️ Voice call</button>
+      <button id="micBtn" style="display:none">🎙️ Mute</button>
+      <button id="camBtn" style="display:none">📷 Camera off</button>
+      <button id="screenBtn" style="display:none">🖥️ Share screen</button>
+      <button class="danger" id="hangupBtn" style="display:none">End call</button>
+      <button id="leaveBtn">Leave</button>
+    </div>
+  </div>
+  <aside>
+    <h3>💬 Chat with <span id="peerName">friend</span></h3>
+    <div id="messages"></div>
+    <form class="composer" id="chatForm">
+      <input id="chatInput" placeholder="Type a message…" autocomplete="off">
+      <button class="primary">Send</button>
+    </form>
+  </aside>
+</section>
+
+<div id="incoming">
+  <div class="card" style="text-align:center">
+    <h2 id="incomingText">Incoming call…</h2>
+    <div class="controls">
+      <button class="primary" id="acceptBtn">Accept</button>
+      <button class="danger" id="declineBtn">Decline</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const code = () => Math.random().toString(36).slice(2, 8);
+let peer, conn, call, localStream, pendingCall, screenTrack;
+
+function setStatus(t, on){ $('statusText').textContent = t; $('dot').classList.toggle('on', !!on); }
+function addMsg(text, who){
+  const d = document.createElement('div'); d.className = 'msg ' + who; d.textContent = text;
+  if (who !== 'sys'){ const s=document.createElement('small'); s.textContent=new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}); d.appendChild(s); }
+  $('messages').appendChild(d); $('messages').scrollTop = 1e9;
+}
+
+function initPeer(){
+  peer = new Peer('huddle-' + code());
+  peer.on('open', id => {
+    const short = id.replace('huddle-','');
+    $('myId').textContent = short; setStatus('Online · ready', true);
+    const join = new URLSearchParams(location.search).get('join');
+    if (join) connectTo(join);
+  });
+  peer.on('connection', c => setupConn(c));
+  peer.on('call', c => {
+    pendingCall = c;
+    $('incomingText').textContent = c.metadata?.video ? '📹 Incoming video call' : '📞 Incoming voice call';
+    $('incoming').style.display = 'flex';
+  });
+  peer.on('error', e => { setStatus('Error: ' + e.type); if (e.type === 'peer-unavailable') alert('That code is not online.'); });
+  peer.on('disconnected', () => { setStatus('Reconnecting…'); peer.reconnect(); });
+}
+
+function connectTo(short){
+  short = short.trim().toLowerCase(); if (!short) return;
+  setupConn(peer.connect('huddle-' + short, {reliable:true}));
+}
+
+function setupConn(c){
+  conn = c;
+  c.on('open', () => {
+    $('lobby').style.display='none'; $('room').style.display='flex';
+    $('peerName').textContent = c.peer.replace('huddle-','');
+    setStatus('Connected to ' + c.peer.replace('huddle-',''), true);
+    addMsg('You are connected 🎉', 'sys');
+  });
+  c.on('data', d => {
+    if (d.type === 'msg') addMsg(d.text, 'them');
+    if (d.type === 'hangup') endCall(false);
+  });
+  c.on('close', () => { addMsg('Your friend left.', 'sys'); endCall(false); setStatus('Online · disconnected', true); });
+}
+
+async function getMedia(video){
+  localStream = await navigator.mediaDevices.getUserMedia({audio:true, video});
+  $('localVideo').srcObject = localStream; $('localVideo').style.display = video ? 'block' : 'none';
+}
+
+function attachCall(c){
+  call = c;
+  c.on('stream', s => { $('remoteVideo').srcObject = s; $('placeholder').style.display = 'none'; });
+  c.on('close', () => endCall(false));
+  toggleCallUI(true);
+}
+
+async function startCall(video){
+  if (!conn) return;
+  try { await getMedia(video); } catch(e){ return alert('Could not access camera/mic: ' + e.message); }
+  attachCall(peer.call(conn.peer, localStream, {metadata:{video}}));
+  addMsg(video ? 'Video call started' : 'Voice call started', 'sys');
+}
+
+function toggleCallUI(inCall){
+  ['videoCallBtn','audioCallBtn'].forEach(b => $(b).style.display = inCall ? 'none' : '');
+  ['micBtn','camBtn','screenBtn','hangupBtn'].forEach(b => $(b).style.display = inCall ? '' : 'none');
+}
+
+function endCall(notify = true){
+  if (notify && conn?.open) conn.send({type:'hangup'});
+  call?.close(); call = null;
+  localStream?.getTracks().forEach(t => t.stop()); localStream = null;
+  screenTrack?.stop(); screenTrack = null;
+  $('remoteVideo').srcObject = null; $('localVideo').srcObject = null;
+  $('placeholder').style.display = ''; toggleCallUI(false);
+  $('micBtn').textContent='🎙️ Mute'; $('micBtn').classList.remove('off');
+  $('camBtn').textContent='📷 Camera off'; $('camBtn').classList.remove('off');
+}
+
+$('connectBtn').onclick = () => connectTo($('peerInput').value);
+$('peerInput').onkeydown = e => { if (e.key === 'Enter') connectTo(e.target.value); };
+$('copyBtn').onclick = () => {
+  const link = location.origin + location.pathname + '?join=' + $('myId').textContent;
+  navigator.clipboard.writeText(link); $('copyBtn').textContent = 'Copied!'; setTimeout(()=>$('copyBtn').textContent='Copy link',1500);
+};
+$('chatForm').onsubmit = e => {
+  e.preventDefault(); const t = $('chatInput').value.trim();
+  if (!t || !conn?.open) return; conn.send({type:'msg', text:t}); addMsg(t, 'me'); $('chatInput').value = '';
+};
+$('videoCallBtn').onclick = () => startCall(true);
+$('audioCallBtn').onclick = () => startCall(false);
+$('hangupBtn').onclick = () => { endCall(true); addMsg('Call ended', 'sys'); };
+$('leaveBtn').onclick = () => { endCall(true); conn?.close(); location.href = location.pathname; };
+$('acceptBtn').onclick = async () => {
+  $('incoming').style.display = 'none';
+  const video = !!pendingCall.metadata?.video;
+  try { await getMedia(video); } catch(e){ return alert('Could not access camera/mic: ' + e.message); }
+  pendingCall.answer(localStream); attachCall(pendingCall); pendingCall = null;
+};
+$('declineBtn').onclick = () => { $('incoming').style.display='none'; pendingCall?.close(); pendingCall=null; };
+$('micBtn').onclick = () => {
+  const t = localStream?.getAudioTracks()[0]; if (!t) return; t.enabled = !t.enabled;
+  $('micBtn').textContent = t.enabled ? '🎙️ Mute' : '🔇 Unmute'; $('micBtn').classList.toggle('off', !t.enabled);
+};
+$('camBtn').onclick = () => {
+  const t = localStream?.getVideoTracks()[0]; if (!t) return alert('This is a voice call.'); t.enabled = !t.enabled;
+  $('camBtn').textContent = t.enabled ? '📷 Camera off' : '📷 Camera on'; $('camBtn').classList.toggle('off', !t.enabled);
+};
+$('screenBtn').onclick = async () => {
+  const sender = call?.peerConnection.getSenders().find(s => s.track?.kind === 'video');
+  if (!sender) return alert('Screen share works during a video call.');
+  if (screenTrack){ screenTrack.stop(); return; }
+  try {
+    const s = await navigator.mediaDevices.getDisplayMedia({video:true});
+    screenTrack = s.getVideoTracks()[0]; sender.replaceTrack(screenTrack); $('screenBtn').textContent='🛑 Stop sharing';
+    screenTrack.onended = () => { sender.replaceTrack(localStream.getVideoTracks()[0]); screenTrack=null; $('screenBtn').textContent='🖥️ Share screen'; };
+  } catch(e){}
+};
+
+initPeer();
+</script>
+</body>
+</html>
